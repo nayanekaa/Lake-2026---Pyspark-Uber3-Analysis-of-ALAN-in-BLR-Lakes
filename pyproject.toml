@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lake2026"
+version = "1.0.0"
+description = "Geospatial and causal inference pipeline for urban wetland nocturnal radiance analysis"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+    {name = "Lake Research Group"}
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "scipy>=1.10.0",
+    "geopandas>=0.14.0",
+    "shapely>=2.0.0",
+    "h3>=3.7.6",
+    "pyarrow>=14.0.0",
+    "requests>=2.31.0",
+    "scikit-learn>=1.3.0",
+    "matplotlib>=3.8.0"
+]
+
+[project.optional-dependencies]
+distributed = ["pyspark>=3.5.0"]
+causal = ["econml>=0.15.0", "lightgbm>=4.1.0"]
+etl = ["pdfplumber>=0.10.0", "rapidfuzz>=3.0.0"]
+dev = ["pytest>=7.0.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

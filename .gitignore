@@ -1,0 +1,35 @@
+# Python & Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.env
+.venv/
+venv/
+ENV/
+env/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/*
+
+# Outputs, caches, and intermediate data
+outputs/
+data/*.csv
+data/*.parquet
+data/*.kml
+data/*.pdf
+!data/.gitkeep
+benchmarks/
+poster_assets/
+*.zip
+
+# Distribution & Build
+build/
+dist/
+*.egg-info/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
