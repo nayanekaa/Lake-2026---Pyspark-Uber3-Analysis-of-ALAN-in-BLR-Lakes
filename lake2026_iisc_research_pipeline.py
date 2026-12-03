@@ -23,6 +23,14 @@ Original file is located at
 
 # ==============================================================================
 # CELL 1: INSTALL DEPENDENCIES & INITIALIZE WORKSPACE
+# ------------------------------------------------------------------------------
+# What happens : Installs required geospatial (GeoPandas, H3), Big Data (PySpark),
+#                PDF scraping (pdfplumber), causal ML (EconML, LightGBM), and
+#                plotting libraries, then creates the output folder.
+# Datasets used: None yet (environment & workspace setup only).
+# Why          : Prepares Colab/Python with all packages needed for GIS, ETL,
+#                distributed Spark benchmarking, and causal inference.
+# Output       : Ready Python environment + /content/poster_assets/ directory.
 # ==============================================================================
 !pip install -q geopandas pyogrio h3 pyspark pyarrow pdfplumber rapidfuzz econml lightgbm scikit-learn statsmodels scipy shapely requests qrcode[pil] matplotlib seaborn
 
@@ -56,6 +64,16 @@ $$\Delta L_{\text{bund}} = L_{75\text{m Bund Ring}} - L_{250\text{--}500\text{m 
 
 # ==============================================================================
 # CELL 2: OPENCITY LAKE POLYGONS, EPSG:32643 ANNULI & UBER H3 TESSELLATION
+# ------------------------------------------------------------------------------
+# What happens : Downloads lake boundary polygons, projects them to meters,
+#                creates 3 concentric buffer rings (75m bund, 250-500m urban,
+#                1000-1500m placebo), assigns hydrological valleys, and converts
+#                rings into Uber H3 Resolution-10 64-bit hexagon IDs.
+# Datasets used: OpenCity ATREE/BBMP Bengaluru Lake Boundaries KML.
+# Why          : We need exact lake shapes & perimeter rings to separate lakeside
+#                floodlight spill (75m) from background city glow (250-500m),
+#                and H3 integer IDs to make Spark spatial joins fast (O(1)).
+# Output       : lakes_utm GeoDataFrame + /content/bronze_h3_index.parquet.
 # ==============================================================================
 # Official OpenCity / ATREE KML dataset of Bengaluru lake boundaries
 ATREE_KML_URL = 'https://data.opencity.in/dataset/14aaf1e9-d3a9-4d5a-b698-bb93bd064264/resource/e86c4bdc-49cf-4b99-ba80-996e8ef31e4e/download/d936310f-aba1-4b2b-aa34-663977917df7.kml'
@@ -155,6 +173,15 @@ Extracts monthly KSPCB lake water quality tables and adjusts Dissolved Oxygen eq
 
 # ==============================================================================
 # CELL 3: LIVE KSPCB PDF EXTRACTION & BENSON-KRAUSE 920m BAROMETRIC PHYSICS
+# ------------------------------------------------------------------------------
+# What happens : Queries OpenCity's CKAN API for monthly KSPCB lake water quality
+#                PDFs, parses pH, DO, BOD, and Nitrates tables (handling 'BDL'
+#                values via EPA LOD/sqrt(2)), and defines Benson-Krause DO%.
+# Datasets used: OpenCity CKAN KSPCB Monthly Lake Water Quality PDF Reports.
+# Why          : Provides official chemical ground-truth (sewage BOD & algae DO/pH)
+#                and adjusts DO% saturation for Bengaluru's 920m elevation so we
+#                can spot algal supersaturation (DO > 100%).
+# Output       : real_pdf_rows list + benson_krause_do_sat() physics function.
 # ==============================================================================
 CKAN_API = 'https://data.opencity.in/api/3/action/package_show?id=bengaluru-lake-monthly-water-quality-reports'
 
@@ -233,6 +260,17 @@ Builds the 34-lake multi-month benchmark panel and runs the 3-way Apache Spark s
 
 # ==============================================================================
 # CELL 4: PANEL HARMONIZATION & PYSPARK H3 BIGINT SCALABILITY BENCHMARK
+# ------------------------------------------------------------------------------
+# What happens : Builds the 24-month spatio-temporal dataset for 34 benchmark lakes
+#                and benchmarks PySpark read/join speed across CSV, Standard
+#                Parquet, and Year-Partitioned H3-Sorted Parquet (~529k rows).
+# Datasets used: 34 calibrated Bengaluru lakes combining KSPCB water chemistry
+#                (BOD, Nitrates, DO, pH) + NASA VIIRS VNP46A2 nocturnal radiance
+#                (75m bund, 500m urban, 1500m placebo) from Jan 2024 - Dec 2025.
+# Why          : Harmonizes satellite light with lake chemistry across Clean vs.
+#                Sewage-Polluted regimes, and proves H3 BIGINT Parquet scales
+#                efficiently for 10+ years of VIIRS satellite imagery.
+# Output       : /content/gold_research_panel.parquet (816 rows) + Spark timings.
 # ==============================================================================
 benchmark_lakes = [
     ('Sankey Tank', 'Vrishabhavathi_Valley', 15.2, 1.32, 3.2, 1.4, 9.85, 8.80, 68.4, 26.0, 27.1),
@@ -356,6 +394,16 @@ Orthogonalizes local sewage (`BOD_mg_L`), nutrients (`Nitrates_mg_L`), upstream 
 
 # ==============================================================================
 # CELL 5: VALLEY-BLOCKED DOUBLE MACHINE LEARNING (EconML) & FALSIFICATION
+# ------------------------------------------------------------------------------
+# What happens : Runs EconML LinearDML (with LightGBM nuisance models and
+#                GroupKFold by hydrological valley) separately for Rejuvenated
+#                (BOD < 6) and Anoxic (BOD >= 12) lakes, plus Pearson/Spearman
+#                tests and a 1500m far-field placebo check.
+# Datasets used: gold_research_panel.parquet (816 lake-month observations).
+# Why          : Proves nocturnal bund light causally increases algal DO% in
+#                cleaned lakes—not just correlation from sewage, lake size,
+#                shape (SDI), or watershed drainage chains.
+# Output       : audit_df summary table (DML ATE, 95% CI, r, rho, Placebo p).
 # ==============================================================================
 causal_audit = []
 for reg_label, grp in gold_panel_df.groupby('Regime'):
@@ -416,6 +464,15 @@ display(audit_df)
 
 # ==============================================================================
 # CELL 6: RENDER 300-DPI POSTER VISUALS + QR CODE & DOWNLOAD ZIP ARCHIVE
+# ------------------------------------------------------------------------------
+# What happens : Aggregates the panel by lake and generates 4 high-resolution
+#                (300 DPI) research figures + a dataset QR code, then zips them.
+# Datasets used: gold_research_panel.parquet (aggregated into lake_means across
+#                all 34 lakes) + OpenCity KSPCB dataset URL for the QR code.
+# Why          : Turns the statistical findings into print-ready visuals for the
+#                LAKE 2026 symposium poster (mechanism, architecture, lake ranking,
+#                and clean-vs-polluted scatter plots).
+# Output       : 5 PNG files in /content/poster_assets/ + LAKE2026_Poster_Package.zip.
 # ==============================================================================
 lake_means = gold_panel_df.groupby(['lake_name', 'Regime', 'hydro_valley'], as_index=False).agg({
     'BOD_mg_L': 'mean', 'DO_Sat_Pct': 'mean', 'pH': 'mean',
