@@ -18,6 +18,7 @@ A modular Python framework for geospatial wetland topology, water quality data p
 │       └── visuals.py       # Visualizations & figures
 ├── notebooks/               # Interactive analysis notebooks
 ├── tests/                   # Unit test suite
+├── RESULTS.md               # Verified test output, compute speeds & results summary
 └── data/                    # Data directory
 ```
 
@@ -33,8 +34,9 @@ A modular Python framework for geospatial wetland topology, water quality data p
    python -m unittest discover -s tests -p "test_*.py"
    ```
 
-3. Run the pipeline via CLI:
+3. Run the full pipeline & generate the consolidated text report (`outputs/pipeline_report.txt`):
    ```bash
-   python main.py --help
-   python main.py --steps spatial etl causal visuals --skip-spark
+   python main.py --steps all
    ```
+
+   See [`RESULTS.md`](RESULTS.md) for a snapshot of the full test output, storage/compute speed benchmarks, and Double ML findings.

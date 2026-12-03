@@ -26,6 +26,7 @@ from lake2026.etl import (
 from lake2026.lakehouse import (
     generate_benchmark_panel,
     run_pyspark_benchmark,
+    run_storage_benchmark,
 )
 from lake2026.causal import (
     run_valley_blocked_dml,
@@ -45,6 +46,7 @@ __all__ = [
     "fetch_kspcb_pdf_reports",
     "generate_benchmark_panel",
     "run_pyspark_benchmark",
+    "run_storage_benchmark",
     "run_valley_blocked_dml",
     "generate_all_visuals",
 ]

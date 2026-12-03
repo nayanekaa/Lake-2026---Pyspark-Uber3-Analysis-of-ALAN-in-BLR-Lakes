@@ -194,3 +194,170 @@ def run_pyspark_benchmark(
     t_h3 = time.time() - t2
 
     return {"csv_sec": t_csv, "parquet_sec": t_std, "h3_zorder_sec": t_h3}
+
+
+def build_fallback_h3_lookup(
+    benchmark_lakes: Optional[List[Tuple]] = None,
+    cells_per_lake: int = 124
+) -> pd.DataFrame:
+    """Generates a deterministic signed 64-bit H3 lookup table from the benchmark lakes
+
+    so the storage & join compute benchmark can run even when live KML download is offline.
+    """
+    cfg = Config()
+    lakes = benchmark_lakes or cfg.benchmark_lakes
+    rng = np.random.default_rng(seed=2026)
+    rows = []
+    base_h3 = 0x08A6189240000000
+    for b_idx, lake_tuple in enumerate(lakes):
+        lk_id = f"BLR_BM_{b_idx:03d}"
+        for c_i in range(cells_per_lake):
+            # Generate deterministic 64-bit H3-like signed BIGINT keys
+            h_val = (base_h3 + (b_idx * 10000) + c_i + int(rng.integers(0, 50))) & 0x7FFFFFFFFFFFFFFF
+            zone = "BUND_75M" if c_i % 2 == 0 else "URBAN_500M"
+            rows.append((lk_id, h_val, zone))
+    return pd.DataFrame(rows, columns=["lake_id", "h3_bigint", "ring_zone"])
+
+
+def run_storage_benchmark(
+    temp_dir: Union[str, Path],
+    h3_df: Optional[pd.DataFrame] = None,
+    max_h3_cells: int = 4200
+) -> Dict[str, Union[str, int, float]]:
+    """Measures real wall-clock computing speed across 3 storage architectures:
+
+    1. Unindexed CSV (full scan + text parsing)
+    2. Standard Parquet (columnar compression)
+    3. Year-Partitioned & H3-Sorted Parquet (partition pruning + sorted join keys)
+
+    Uses PySpark when Spark + Java are available; otherwise runs a real PyArrow/Pandas
+    benchmark on the exact same H3 x 10-year monthly dataset (~529k rows).
+    """
+    if h3_df is None or h3_df.empty:
+        h3_df = build_fallback_h3_lookup()
+
+    # Check if PySpark + working JVM are available
+    spark_available = False
+    try:
+        import shutil as _shutil
+        if _shutil.which("java") is not None:
+            import pyspark  # noqa: F401
+            spark_available = True
+    except Exception:
+        spark_available = False
+
+    if spark_available:
+        res = run_pyspark_benchmark(h3_df, temp_dir, max_h3_cells=max_h3_cells)
+        unique_n = min(len(h3_df["h3_bigint"].unique()), max_h3_cells)
+        total_rows = unique_n * 126
+        return {
+            "engine": "Apache PySpark",
+            "total_rows": total_rows,
+            "csv_sec": res["csv_sec"],
+            "parquet_sec": res["parquet_sec"],
+            "h3_zorder_sec": res["h3_zorder_sec"],
+            "parquet_speedup": res["csv_sec"] / max(res["parquet_sec"], 1e-4),
+            "h3_speedup": res["csv_sec"] / max(res["h3_zorder_sec"], 1e-4),
+            "csv_mb": 0.0,
+            "parquet_mb": 0.0,
+            "h3_zorder_mb": 0.0,
+        }
+
+    # Local PyArrow / Pandas execution benchmark
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import pyarrow.dataset as ds
+
+    temp_path = Path(temp_dir)
+    temp_path.mkdir(parents=True, exist_ok=True)
+
+    unique_h3 = h3_df["h3_bigint"].unique()[:max_h3_cells]
+    h3_lookup = h3_df[["lake_id", "h3_bigint", "ring_zone"]].drop_duplicates()
+
+    months_10yr = pd.date_range("2016-01-01", "2026-06-01", freq="MS").strftime("%Y-%m").tolist()
+    big_idx = pd.MultiIndex.from_product(
+        [unique_h3, months_10yr],
+        names=["h3_bigint", "year_month"]
+    ).to_frame().reset_index(drop=True)
+
+    rng = np.random.default_rng(seed=2026)
+    big_idx["year"] = big_idx["year_month"].str.slice(0, 4).astype(int)
+    big_idx["radiance_nw"] = rng.gamma(shape=3.2, scale=8.5, size=len(big_idx))
+
+    csv_path = temp_path / "bench_naive.csv"
+    parquet_path = temp_path / "bench_std.parquet"
+    zorder_path = temp_path / "bench_h3_zorder"
+
+    # Write all 3 formats
+    t_write0 = time.perf_counter()
+    big_idx.to_csv(csv_path, index=False)
+    t_write_csv = time.perf_counter() - t_write0
+
+    t_write1 = time.perf_counter()
+    big_idx.to_parquet(parquet_path, index=False)
+    t_write_pq = time.perf_counter() - t_write1
+
+    t_write2 = time.perf_counter()
+    sorted_df = big_idx.sort_values(["year", "h3_bigint"])
+    table = pa.Table.from_pandas(sorted_df, preserve_index=False)
+    pq.write_to_dataset(
+        table,
+        root_path=str(zorder_path),
+        partition_cols=["year"],
+        existing_data_behavior="overwrite_or_ignore"
+    )
+    t_write_h3 = time.perf_counter() - t_write2
+
+    # Measure read + filter (year >= 2021) + H3 BIGINT join + lake_id mean aggregation
+    t0 = time.perf_counter()
+    df_c = pd.read_csv(csv_path)
+    _ = (
+        df_c[df_c["year"] >= 2021]
+        .merge(h3_lookup, on="h3_bigint", how="inner")
+        .groupby("lake_id")["radiance_nw"]
+        .mean()
+    )
+    t_csv = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    df_p = pd.read_parquet(parquet_path)
+    _ = (
+        df_p[df_p["year"] >= 2021]
+        .merge(h3_lookup, on="h3_bigint", how="inner")
+        .groupby("lake_id")["radiance_nw"]
+        .mean()
+    )
+    t_std = time.perf_counter() - t1
+
+    t2 = time.perf_counter()
+    dataset = ds.dataset(str(zorder_path), format="parquet", partitioning="hive")
+    df_h3 = dataset.to_table(
+        columns=["h3_bigint", "radiance_nw"],
+        filter=(ds.field("year") >= 2021)
+    ).to_pandas()
+    _ = (
+        df_h3.merge(h3_lookup, on="h3_bigint", how="inner")
+        .groupby("lake_id")["radiance_nw"]
+        .mean()
+    )
+    t_h3 = time.perf_counter() - t2
+
+    csv_mb = csv_path.stat().st_size / (1024 * 1024)
+    pq_mb = parquet_path.stat().st_size / (1024 * 1024)
+    h3_mb = sum(f.stat().st_size for f in zorder_path.rglob("*.parquet")) / (1024 * 1024)
+
+    return {
+        "engine": "PyArrow + Pandas (Local)",
+        "total_rows": len(big_idx),
+        "csv_sec": t_csv,
+        "parquet_sec": t_std,
+        "h3_zorder_sec": t_h3,
+        "write_csv_sec": t_write_csv,
+        "write_parquet_sec": t_write_pq,
+        "write_h3_sec": t_write_h3,
+        "parquet_speedup": t_csv / max(t_std, 1e-4),
+        "h3_speedup": t_csv / max(t_h3, 1e-4),
+        "csv_mb": csv_mb,
+        "parquet_mb": pq_mb,
+        "h3_zorder_mb": h3_mb,
+    }
