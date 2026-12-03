@@ -22,7 +22,12 @@ except ImportError:
 
 
 def plot_trophic_mechanism(output_path: Union[str, Path]) -> None:
-    """Renders Visual 1: Trophic Mechanism Diagram (Dark Ecological Wetland vs Lit Civic Bund)."""
+    """Renders Visual 1: Trophic Mechanism Diagram (Dark Ecological Wetland vs Lit Civic Bund).
+
+    Presentation talking point:
+    Compares the ecological cascade of a dark buffer (Daphnia graze algae at night) vs.
+    a brightly lit bund (light creates a photic barrier trapping Daphnia, causing daytime algal blooms).
+    """
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), dpi=300, facecolor="white")
 
     # Panel A: Dark Wetland
@@ -90,7 +95,13 @@ def plot_pipeline_architecture(output_path: Union[str, Path]) -> None:
 
 
 def plot_radiance_ranking(panel_df: pd.DataFrame, output_path: Union[str, Path]) -> None:
-    """Renders Visual 3: Bivariate Horizontal Bar Ranking of Net 75m Perimeter Radiance vs DO Saturation."""
+    """Renders Visual 3: Bivariate Horizontal Bar Ranking of Net 75m Perimeter Radiance vs DO Saturation.
+
+    Presentation talking point:
+    Bar length shows excess lakeside light (ΔL_bund), while bar color encodes daytime DO% saturation.
+    Notice how low-BOD lakes with dark buffers (like Jakkur) remain near ~100% DO equilibrium,
+    whereas brightly lit low-BOD lakes (like Ulsoor & Sankey) exhibit >125% algal supersaturation.
+    """
     lake_means = panel_df.groupby(["lake_name", "Regime", "hydro_valley"], as_index=False).agg({
         "BOD_mg_L": "mean", "DO_Sat_Pct": "mean", "pH": "mean",
         "delta_L_bund": "mean", "delta_L_placebo": "mean", "PSI": "mean"
@@ -124,7 +135,13 @@ def plot_radiance_ranking(panel_df: pd.DataFrame, output_path: Union[str, Path])
 
 
 def plot_two_regime_causal(panel_df: pd.DataFrame, output_path: Union[str, Path]) -> None:
-    """Renders Visual 4: Two-Regime Orthogonal Causal Scatter Plot."""
+    """Renders Visual 4: Two-Regime Orthogonal Causal Scatter Plot.
+
+    Presentation talking point:
+    Side-by-side comparison proving the hypothesis is regime-dependent:
+    - Panel A (Clean/Rejuvenated lakes, BOD < 6): Strong positive slope between light and algal DO%.
+    - Panel B (Sewage-dominated lakes, BOD >= 12): Organic anoxia masks lighting effects.
+    """
     lake_means = panel_df.groupby(["lake_name", "Regime", "hydro_valley"], as_index=False).agg({
         "BOD_mg_L": "mean", "DO_Sat_Pct": "mean", "pH": "mean",
         "delta_L_bund": "mean", "delta_L_placebo": "mean", "PSI": "mean"

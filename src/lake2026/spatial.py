@@ -31,7 +31,13 @@ from lake2026.config import Config
 
 
 def classify_valley(lat: float, lon: float) -> str:
-    """Classifies lake coordinates into Bengaluru's 4 major hydrological valleys."""
+    """Classifies lake coordinates into Bengaluru's 4 major hydrological valleys.
+
+    Why this matters for the project:
+    Bengaluru's lakes are cascading chains connected along 4 natural drainage valleys.
+    Lakes in the same valley share upstream sewage inflows, so we group by valley
+    during Double ML cross-validation to prevent watershed data leakage.
+    """
     if lat >= 13.01 and lon >= 77.54:
         return "Hebbal_Nagavara_Valley"
     elif lat < 13.01 and lon >= 77.59:
@@ -43,9 +49,9 @@ def classify_valley(lat: float, lon: float) -> str:
 
 def load_lake_polygons(source: Union[str, Path, bytes]) -> gpd.GeoDataFrame:
     """Loads OpenCity / ATREE Lake KMLs from URL, local file path, or raw bytes,
-
     and projects to metric EPSG:32643 (UTM Zone 43N).
     """
+    # Step 1: Fetch raw KML bytes from URL, memory buffer, or local disk
     if isinstance(source, (str, Path)) and str(source).startswith("http"):
         resp = requests.get(str(source), timeout=30)
         resp.raise_for_status()
@@ -55,6 +61,7 @@ def load_lake_polygons(source: Union[str, Path, bytes]) -> gpd.GeoDataFrame:
     else:
         kml_data = source
 
+    # Step 2: Read KML via pyogrio/GDAL, falling back to Fiona's explicit KML driver if needed
     try:
         raw_gdf = gpd.read_file(kml_data)
     except Exception:
@@ -64,11 +71,17 @@ def load_lake_polygons(source: Union[str, Path, bytes]) -> gpd.GeoDataFrame:
             kml_data.seek(0)
         raw_gdf = gpd.read_file(kml_data, driver="KML")
 
+    # Step 3: Project to metric UTM Zone 43N (EPSG:32643), repair self-intersections with buffer(0),
+    # and discard tiny ponds (< 0.5 hectares / 5,000 m²) below satellite resolution.
     valid_mask = raw_gdf.geometry.notnull() & ~raw_gdf.geometry.is_empty
     lakes_utm = raw_gdf[valid_mask].to_crs(epsg=32643).copy()
     lakes_utm["geometry"] = lakes_utm.geometry.buffer(0)
     lakes_utm = lakes_utm[lakes_utm.geometry.area > 5000].reset_index(drop=True)
 
+    # Step 4: Standardize lake names and compute morphometric confounders:
+    # - area_ha: Surface area in hectares
+    # - sdi (Shoreline Development Index): Ratio of perimeter to a perfect circle (1.0 = circular);
+    #   higher SDI means more convoluted bays/littoral zones susceptible to light spill.
     name_col = next(
         (c for c in ["Name", "NAME", "lake_name", "Lake_Name"] if c in lakes_utm.columns),
         None
@@ -82,6 +95,7 @@ def load_lake_polygons(source: Union[str, Path, bytes]) -> gpd.GeoDataFrame:
     lakes_utm["perimeter_m"] = lakes_utm.geometry.length
     lakes_utm["sdi"] = lakes_utm["perimeter_m"] / (2.0 * np.sqrt(np.pi * lakes_utm.geometry.area))
 
+    # Step 5: Compute WGS84 centroids to assign each lake to its hydrological valley
     centroids_wgs = gpd.GeoSeries(lakes_utm.geometry.centroid, crs=32643).to_crs(epsg=4326)
     lakes_utm["lat"] = centroids_wgs.y
     lakes_utm["lon"] = centroids_wgs.x
@@ -96,14 +110,15 @@ def generate_concentric_annuli(
 ) -> gpd.GeoDataFrame:
     """Generates concentric buffer annuli in EPSG:32643 metric space:
 
-    - Perimeter Bund (75 m with -20 m shoreline inset)
-    - Urban Baseline (250-500 m)
-    - Far-field Placebo (1000-1500 m)
+    - Perimeter Bund (-20 m shoreline inset to +75 m): Direct lakeside walking-path lighting.
+    - Urban Baseline (250 m to 500 m): Surrounding neighborhood ambient light control.
+    - Far-field Placebo (1000 m to 1500 m): Negative control zone for falsification testing.
     """
     if cfg is None:
         cfg = Config()
 
     df = lakes_utm.copy()
+    # Subtracting the inner buffer from the outer buffer produces a hollow donut (annulus)
     df["ring_bund_75m"] = df.geometry.buffer(cfg.bund_outer_m).difference(
         df.geometry.buffer(cfg.bund_inner_m)
     )
@@ -117,7 +132,13 @@ def generate_concentric_annuli(
 
 
 def ring_to_h3_signed_int64(geom, res: int = 10) -> List[int]:
-    """Tessellates a geometry (in EPSG:4326) into signed 64-bit Uber H3 cells."""
+    """Tessellates a geometry (in EPSG:4326) into signed 64-bit Uber H3 cells.
+
+    Why signed 64-bit integers?
+    Converting 15-character hex strings (e.g. '8a61892416fffff') to 64-bit integers
+    (BIGINT) enables O(1) hash joins in Apache Spark and Parquet Z-ordering, avoiding
+    slow polygon-in-polygon spatial joins across millions of satellite observations.
+    """
     if h3 is None:
         raise ImportError("The 'h3' package is required for H3 tessellation.")
     if geom is None or geom.is_empty:
@@ -130,17 +151,21 @@ def ring_to_h3_signed_int64(geom, res: int = 10) -> List[int]:
     )
     hex_ids = set()
     for poly in polys:
+        # Sample a 7x7 bounding-box grid over the annulus ring to capture intersecting H3 hexes
         minx, miny, maxx, maxy = poly.bounds
         for la in np.linspace(miny, maxy, 7):
             for lo in np.linspace(minx, maxx, 7):
                 if poly.contains(Point(lo, la)):
+                    # Support both H3 v4 (latlng_to_cell) and v3 (geo_to_h3) APIs
                     h_str = (
                         h3.latlng_to_cell(la, lo, res)
                         if hasattr(h3, "latlng_to_cell")
                         else h3.geo_to_h3(la, lo, res)
                     )
+                    # Mask with 0x7FFFFFFFFFFFFFFF so the 64-bit unsigned H3 index fits signed BIGINT
                     hex_ids.add(int(h_str, 16) & 0x7FFFFFFFFFFFFFFF)
 
+    # Fallback for very thin polygons: guarantee at least the centroid hex is indexed
     if not hex_ids:
         c = geom.centroid
         h_str = (

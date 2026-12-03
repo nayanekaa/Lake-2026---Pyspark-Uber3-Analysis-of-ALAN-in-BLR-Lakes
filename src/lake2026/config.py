@@ -17,32 +17,54 @@ ASSETS_DIR = OUTPUT_DIR / "poster_assets"
 class Config:
     """Pipeline configuration settings and environmental constants."""
 
-    # Remote Data Sources
+    # -------------------------------------------------------------------------
+    # 1. Remote OpenCity Data Sources
+    # -------------------------------------------------------------------------
+    # ATREE/BBMP KML boundary polygons for Bengaluru's lakes
     atree_kml_url: str = (
         "https://data.opencity.in/dataset/14aaf1e9-d3a9-4d5a-b698-bb93bd064264/"
         "resource/e86c4bdc-49cf-4b99-ba80-996e8ef31e4e/download/d936310f-aba1-4b2b-aa34-663977917df7.kml"
     )
+    # OpenCity CKAN API endpoint hosting monthly KSPCB water quality PDF reports
     ckan_api_url: str = (
         "https://data.opencity.in/api/3/action/package_show?id=bengaluru-lake-monthly-water-quality-reports"
     )
 
-    # Spatial Topology & CRS
-    target_crs: str = "EPSG:32643"  # UTM Zone 43N (Metric planar space for Bengaluru)
-    geographic_crs: str = "EPSG:4326"  # WGS84 for GeoJSON & H3 Tessellation
-    h3_resolution: int = 10  # Uber H3 Resolution-10 (~15,000 m² hex cells)
+    # -------------------------------------------------------------------------
+    # 2. Spatial Coordinate Reference Systems (CRS) & H3 Indexing
+    # -------------------------------------------------------------------------
+    # EPSG:32643 (UTM Zone 43N) gives exact metric distances (meters/m²) around Bengaluru,
+    # avoiding distortion from lat/lon degree buffers.
+    target_crs: str = "EPSG:32643"
+    # EPSG:4326 (WGS84) is required by Uber H3 for lat/lon-to-hexagon tessellation.
+    geographic_crs: str = "EPSG:4326"
+    # H3 Resolution 10 creates ~15,000 m² hexagons (~66 m edge), fine enough to capture 75 m bunds.
+    h3_resolution: int = 10
 
-    # Annulus Radiance Buffers (meters)
+    # -------------------------------------------------------------------------
+    # 3. Concentric Radiance Annuli (Buffer Rings in Meters)
+    # -------------------------------------------------------------------------
+    # Bund Ring (-20m to +75m): captures shoreline floodlights & littoral light spill on water.
     bund_outer_m: float = 75.0
     bund_inner_m: float = -20.0
+    # Urban Baseline (250m to 500m): measures surrounding neighborhood ambient skyglow so
+    # ΔL_bund = L_75m - L_500m isolates *local bund lighting* from general city brightness.
     urban_outer_m: float = 500.0
     urban_inner_m: float = 250.0
+    # Far-Field Placebo (1000m to 1500m): distant light should NOT affect lake Daphnia/DO;
+    # used as a negative control (falsification test) in causal inference.
     placebo_outer_m: float = 1500.0
     placebo_inner_m: float = 1000.0
 
-    # Environmental & Physics Constants
-    bengaluru_elevation_m: float = 920.0  # Elevation in meters Above Sea Level (ASL)
+    # -------------------------------------------------------------------------
+    # 4. Physical & Chemical Constants
+    # -------------------------------------------------------------------------
+    # Bengaluru sits on the Deccan Plateau (~920 m ASL), lowering atmospheric pressure (~0.898 atm)
+    # and reducing the 100% Dissolved Oxygen saturation threshold compared to sea level.
+    bengaluru_elevation_m: float = 920.0
     default_water_temp_c: float = 25.5
-    default_chem_lod: float = 0.2  # EPA LOD for censoring substitution
+    # Standard US EPA substitution rule for censored "Below Detection Limit" (BDL) lab values: LOD / sqrt(2).
+    default_chem_lod: float = 0.2
 
     # Paths
     project_root: Path = PROJECT_ROOT

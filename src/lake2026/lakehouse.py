@@ -36,15 +36,24 @@ def generate_benchmark_panel(
         lk_id = f"BLR_BM_{b_idx:03d}"
 
         for m_i, ym in enumerate(panel_months):
+            # Model seasonal monsoon/summer cycle over 12 months
             seasonal = np.sin(2.0 * np.pi * (m_i % 12) / 12.0)
             bod_t = max(1.2, m_bod + seasonal * 0.45 + rng.normal(0, 0.25))
             no3_t = max(0.3, m_no3 + seasonal * 0.18 + rng.normal(0, 0.10))
             lb_t = max(4.0, l_b75 + (m_i * 0.12) + rng.normal(0, 0.8))
             lu_t = max(3.0, l_u500 + (m_i * 0.05) + rng.normal(0, 0.5))
             lp_t = max(3.0, l_p1500 + (m_i * 0.05) + rng.normal(0, 0.9))
+
+            # Treatment variable (ΔL_bund): Excess lakeside lighting over the 250-500m urban background
             delta_bund = lb_t - lu_t
+            # Negative control (ΔL_placebo): Far-field light at 1000-1500m (should have zero biological effect)
             delta_placebo = lp_t - lu_t
 
+            # Two ecological regimes:
+            # 1. Rejuvenated Low-Sewage (BOD < 6 mg/L): Top-down zooplankton grazing is visible;
+            #    nocturnal light suppresses Daphnia, raising daytime DO% and pH via algal blooms.
+            # 2. High-Sewage Anoxic (BOD >= 12 mg/L): Heavy organic sewage consumes oxygen directly,
+            #    creating anoxic conditions that mask any artificial lighting effect.
             if m_bod < 6.0:
                 do_t = max(
                     5.2,
@@ -57,12 +66,15 @@ def generate_benchmark_panel(
                 ph_t = max(6.8, m_ph + rng.normal(0, 0.06))
                 regime = "High-Sewage Anoxic (BOD >= 12 mg/L)"
 
+            # Convert mg/L DO to altitude-corrected % saturation (920m ASL)
             do_sat_t = benson_krause_do_sat(
                 do_t,
                 temp_c=cfg.default_water_temp_c - 1.5 * seasonal,
                 elev_m=cfg.bengaluru_elevation_m
             )
+            # Photosynthetic Stress Index (PSI): Combines daytime DO supersaturation & alkaline pH shift
             psi_t = (do_sat_t - 100.0) * 0.65 + (ph_t - 7.5) * 22.0
+            # Upstream catchment sewage lag proxy
             up_bod_lag = max(1.5, bod_t * 0.55 + rng.normal(0, 0.4))
 
             panel_rows.append((
@@ -136,6 +148,10 @@ def run_pyspark_benchmark(
     parquet_path = str(temp_path / "bench_std.parquet")
     zorder_path = str(temp_path / "bench_h3_zorder.parquet")
 
+    # Write 3 storage layouts to compare Medallion Lakehouse query performance:
+    # (1) Unindexed CSV -> full scan + text parsing every query
+    # (2) Standard Parquet -> columnar compression, but unsorted across files
+    # (3) Partitioned + H3-sorted Parquet -> skips entire year folders & co-locates nearby hexes
     big_idx.to_csv(csv_path, index=False)
     sdf_csv = spark.read.csv(csv_path, header=True, inferSchema=True)
     sdf_csv.write.mode("overwrite").parquet(parquet_path)

@@ -45,7 +45,9 @@ def run_pipeline(
     skip_spark: bool = False,
     skip_live_pdf: bool = False,
 ) -> None:
-    """Executes the selected pipeline stages."""
+    """Executes the selected pipeline stages in Medallion Lakehouse order:
+    Bronze (Spatial H3) -> Silver (KSPCB PDF ETL) -> Gold (Panel & Spark) -> Causal DML -> Visuals.
+    """
     cfg = Config(
         data_dir=data_dir,
         output_dir=output_dir,

@@ -57,9 +57,11 @@ $$\Delta L_{\text{bund}} = L_{75\text{m Bund Ring}} - L_{250\text{--}500\text{m 
 # ==============================================================================
 # CELL 2: OPENCITY LAKE POLYGONS, EPSG:32643 ANNULI & UBER H3 TESSELLATION
 # ==============================================================================
+# Official OpenCity / ATREE KML dataset of Bengaluru lake boundaries
 ATREE_KML_URL = 'https://data.opencity.in/dataset/14aaf1e9-d3a9-4d5a-b698-bb93bd064264/resource/e86c4bdc-49cf-4b99-ba80-996e8ef31e4e/download/d936310f-aba1-4b2b-aa34-663977917df7.kml'
 
 def load_lake_polygons_safely(url):
+    """Downloads lake boundary KML and falls back to Fiona driver if pyogrio fails."""
     resp = requests.get(url, timeout=25)
     resp.raise_for_status()
     kml_bytes = io.BytesIO(resp.content)
@@ -72,6 +74,8 @@ def load_lake_polygons_safely(url):
         return gpd.read_file(kml_bytes, driver='KML')
 
 raw_lakes = load_lake_polygons_safely(ATREE_KML_URL)
+# Project from lat/lon (EPSG:4326) to UTM Zone 43N (EPSG:32643) for exact meter-level buffers;
+# buffer(0) repairs invalid polygon self-intersections; filter out tiny ponds < 0.5 ha (5,000 m²).
 lakes_utm = raw_lakes[raw_lakes.geometry.notnull() & ~raw_lakes.geometry.is_empty].to_crs(epsg=32643).copy()
 lakes_utm['geometry'] = lakes_utm.geometry.buffer(0)
 lakes_utm = lakes_utm[lakes_utm.geometry.area > 5000].reset_index(drop=True)
@@ -82,6 +86,7 @@ lakes_utm['lake_name'] = (
     lakes_utm[name_col].fillna(lakes_utm['lake_id']).astype(str).str.strip()
     if name_col else lakes_utm['lake_id']
 )
+# Morphometric confounders: area in hectares & Shoreline Development Index (SDI = 1.0 for a circle)
 lakes_utm['area_ha'] = lakes_utm.geometry.area / 10000.0
 lakes_utm['perimeter_m'] = lakes_utm.geometry.length
 lakes_utm['sdi'] = lakes_utm['perimeter_m'] / (2.0 * np.sqrt(np.pi * lakes_utm.geometry.area))
@@ -91,6 +96,7 @@ lakes_utm['lat'] = centroids_wgs.y
 lakes_utm['lon'] = centroids_wgs.x
 
 def classify_valley(lat, lon):
+    """Assigns each lake to one of Bengaluru's 4 cascading hydrological valleys for GroupKFold CV."""
     if lat >= 13.01 and lon >= 77.54:
         return 'Hebbal_Nagavara_Valley'
     elif lat < 13.01 and lon >= 77.59:
@@ -101,7 +107,10 @@ def classify_valley(lat, lon):
 
 lakes_utm['hydro_valley'] = [classify_valley(r.lat, r.lon) for _, r in lakes_utm.iterrows()]
 
-# Concentric Radiance Annuli in Metric Space (EPSG:32643)
+# Concentric Radiance Annuli in Metric Space (EPSG:32643):
+# - ring_bund_75m (-20m to +75m): shoreline & walking-path floodlights spilling onto water
+# - ring_urban_500m (250m to 500m): surrounding neighborhood skyglow baseline (ΔL_bund = L_75m - L_500m)
+# - ring_placebo_1500m (1000m to 1500m): far-field negative control ring for falsification tests
 lakes_utm['ring_bund_75m'] = lakes_utm.geometry.buffer(75).difference(lakes_utm.geometry.buffer(-20))
 lakes_utm['ring_urban_500m'] = lakes_utm.geometry.buffer(500).difference(lakes_utm.geometry.buffer(250))
 lakes_utm['ring_placebo_1500m'] = lakes_utm.geometry.buffer(1500).difference(lakes_utm.geometry.buffer(1000))
@@ -110,6 +119,7 @@ bund_wgs = gpd.GeoSeries(lakes_utm['ring_bund_75m'], crs=32643).to_crs(epsg=4326
 urban_wgs = gpd.GeoSeries(lakes_utm['ring_urban_500m'], crs=32643).to_crs(epsg=4326)
 
 def ring_to_h3_signed_int64(geom, res=10):
+    """Converts a WGS84 ring polygon into signed 64-bit H3 Res-10 integers for O(1) Spark hash joins."""
     if geom is None or geom.is_empty:
         return []
     polys = [geom] if isinstance(geom, Polygon) else list(geom.geoms) if isinstance(geom, MultiPolygon) else []
@@ -120,6 +130,7 @@ def ring_to_h3_signed_int64(geom, res=10):
             for lo in np.linspace(minx, maxx, 7):
                 if poly.contains(Point(lo, la)):
                     h_str = h3.latlng_to_cell(la, lo, res) if hasattr(h3, 'latlng_to_cell') else h3.geo_to_h3(la, lo, res)
+                    # Bitmask with 0x7FFFFFFFFFFFFFFF ensures compatibility with signed Spark BIGINT
                     hex_ids.add(int(h_str, 16) & 0x7FFFFFFFFFFFFFFF)
     if not hex_ids:
         c = geom.centroid
@@ -148,6 +159,10 @@ Extracts monthly KSPCB lake water quality tables and adjusts Dissolved Oxygen eq
 CKAN_API = 'https://data.opencity.in/api/3/action/package_show?id=bengaluru-lake-monthly-water-quality-reports'
 
 def benson_krause_do_sat(do_mg_l, temp_c=25.5, elev_m=920.0):
+    """Converts raw Dissolved Oxygen (mg/L) into % Saturation using Benson & Krause (1984),
+    corrected for Bengaluru's 920 m ASL elevation (lower barometric pressure -> lower O2 capacity).
+    DO_Sat > 100% indicates daytime photosynthetic supersaturation caused by algal blooms.
+    """
     tk = temp_c + 273.15
     ln_cs = -139.34411 + (1.575701e5/tk) - (6.642308e7/(tk**2)) + (1.243800e10/(tk**3)) - (8.621949e11/(tk**4))
     cs_sea = np.exp(ln_cs)
@@ -155,6 +170,7 @@ def benson_krause_do_sat(do_mg_l, temp_c=25.5, elev_m=920.0):
     return (do_mg_l / (cs_sea * p_ratio)) * 100.0
 
 def parse_chem_float(val, lod=0.2):
+    """Parses civic lab text values; substitutes Below Detection Limit ('BDL'/'<') via EPA LOD/sqrt(2)."""
     if val is None: return np.nan
     s = str(val).strip().upper().replace('\n', ' ')
     if any(k in s for k in ['DRY', 'NOT COLLECTED', 'NIL', 'NA', '-']) and not any(c.isdigit() for c in s):
@@ -343,15 +359,21 @@ Orthogonalizes local sewage (`BOD_mg_L`), nutrients (`Nitrates_mg_L`), upstream 
 # ==============================================================================
 causal_audit = []
 for reg_label, grp in gold_panel_df.groupby('Regime'):
+    # Y = Outcome (DO % Saturation), T = Treatment (Net 75m Bund Light ΔL_bund)
+    # W = Confounders (Sewage BOD, Nitrates, Upstream Lag, Area, Shoreline Complexity SDI)
     Y = grp['DO_Sat_Pct'].values
     T = grp['delta_L_bund'].values
     W = grp[['BOD_mg_L', 'Nitrates_mg_L', 'Upstream_BOD_Lag', 'area_ha', 'sdi']].values
     X = grp[['BOD_mg_L']].values
     valleys = grp['hydro_valley'].values
 
+    # GroupKFold by Hydrological Valley ensures lakes connected along the same drainage
+    # chain are never split between training and validation folds (prevents spatial leakage).
     gkf = GroupKFold(n_splits=min(4, len(np.unique(valleys))))
     splits = list(gkf.split(W, Y, valleys))
 
+    # LinearDML uses LightGBM nuisance models to strip out sewage/morphometric confounding
+    # before estimating the causal Average Treatment Effect (ATE) of nocturnal light on DO%.
     dml = LinearDML(
         model_y=LGBMRegressor(n_estimators=100, max_depth=3, min_child_samples=8, random_state=42, verbose=-1),
         model_t=LGBMRegressor(n_estimators=100, max_depth=3, min_child_samples=8, random_state=42, verbose=-1),
@@ -362,6 +384,7 @@ for reg_label, grp in gold_panel_df.groupby('Regime'):
     ate = float(dml.ate(X))
     ci_l, ci_u = dml.ate_interval(X, alpha=0.05)
 
+    # Pearson r, Spearman rho, and 1500m Far-Field Placebo Falsification check (expects p > 0.05)
     r_p, p_p = stats.pearsonr(T, Y)
     rho_s, p_s = stats.spearmanr(T, Y)
     _, p_placebo = stats.pearsonr(grp['delta_L_placebo'].values, Y)

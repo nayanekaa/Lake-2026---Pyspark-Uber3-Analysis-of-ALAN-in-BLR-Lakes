@@ -26,12 +26,17 @@ def benson_krause_do_sat(
     elev_m: float = 920.0
 ) -> float:
     """Computes Dissolved Oxygen % Saturation using Benson & Krause (1984)
-
     adjusted for local barometric pressure at Bengaluru altitude (default 920 m ASL).
+
+    Why we need this physics adjustment:
+    Raw DO (mg/L) cannot tell us if algae are blooming without knowing how much oxygen
+    water *can* physically hold at Bengaluru's ~920 m elevation (~10% thinner air than sea level).
+    Values >100% saturation indicate daytime photosynthetic supersaturation from algal blooms.
     """
     if np.isnan(do_mg_l) or do_mg_l <= 0:
         return np.nan
 
+    # Convert Celsius to Kelvin for the empirical Benson-Krause polynomial
     tk = temp_c + 273.15
     ln_cs = (
         -139.34411
@@ -40,8 +45,9 @@ def benson_krause_do_sat(
         + (1.243800e10 / (tk ** 3))
         - (8.621949e11 / (tk ** 4))
     )
-    cs_sea = np.exp(ln_cs)
-    # Barometric pressure ratio at elevation h (US Standard Atmosphere)
+    cs_sea = np.exp(ln_cs)  # 100% saturation equilibrium at sea level (1 atm)
+
+    # Barometric pressure ratio at elevation h via US Standard Atmosphere formula
     p_ratio = (1.0 - 2.25577e-5 * elev_m) ** 5.25588
     cs_local = cs_sea * p_ratio
     return (do_mg_l / cs_local) * 100.0
@@ -49,8 +55,11 @@ def benson_krause_do_sat(
 
 def parse_chem_float(val: Union[str, float, int, None], lod: float = 0.2) -> float:
     """Parses chemical concentration strings from KSPCB tables with EPA LOD/sqrt(2)
-
     censoring substitution for Below Detection Limit (BDL) values.
+
+    Why this matters:
+    Civic PDF lab reports mix numbers with strings like 'DRY', 'NIL', or 'BDL (<0.2)'.
+    Dropping BDL rows creates downward bias; EPA guidelines substitute LOD / sqrt(2).
     """
     if val is None:
         return np.nan
@@ -95,6 +104,8 @@ def extract_tables_from_pdf_bytes(
             for tbl in tables:
                 if not tbl or len(tbl) < 3:
                     continue
+                # KSPCB PDFs sometimes shift column positions across months; dynamically
+                # match column indices by inspecting the first two header rows.
                 header_joined = [
                     " ".join([str(r[c]).upper() for r in tbl[:2] if c < len(r) and r[c]])
                     for c in range(len(tbl[0]))
@@ -122,6 +133,7 @@ def extract_tables_from_pdf_bytes(
                     if len(row) <= max_idx:
                         continue
                     lk_raw = str(row[idx_name] or "").strip().replace("\n", " ")
+                    # Skip repeated table headers or malformed short tokens
                     if len(lk_raw) < 4 or any(w in lk_raw.upper() for w in ["LAKE NAME", "SL.NO", "PARAMETER", "STANDARD"]):
                         continue
 
@@ -130,6 +142,7 @@ def extract_tables_from_pdf_bytes(
                     bod_v = parse_chem_float(row[idx_bod]) if idx_bod is not None else np.nan
                     no3_v = parse_chem_float(row[idx_no3]) if idx_no3 is not None else 1.8
 
+                    # Physical plausibility bounds filter out OCR/column-misalignment artifacts
                     if not np.isnan(ph_v) and not np.isnan(do_v) and not np.isnan(bod_v):
                         if 5.5 <= ph_v <= 10.2 and 0.1 <= do_v <= 16.0 and 0.5 <= bod_v <= 150.0:
                             rows.append((

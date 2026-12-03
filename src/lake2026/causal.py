@@ -35,17 +35,27 @@ def run_valley_blocked_dml(
     causal_audit: List[Dict[str, Union[str, int, float]]] = []
 
     for reg_label, grp in panel_df.groupby("Regime"):
+        # Double Machine Learning (DML) Setup:
+        # Y (Outcome): Daytime Dissolved Oxygen % Saturation (proxy for algal bloom photosynthesis)
+        # T (Treatment): Net 75 m bund radiance ΔL_bund (nW/cm²/sr)
+        # W (Confounders): Local sewage (BOD), nutrients (Nitrates), upstream sewage lag, lake area, shoreline complexity (SDI)
+        # X (Effect Modifier): BOD concentration (allows treatment effect to vary with organic load)
         Y = grp["DO_Sat_Pct"].values
         T = grp["delta_L_bund"].values
         W = grp[["BOD_mg_L", "Nitrates_mg_L", "Upstream_BOD_Lag", "area_ha", "sdi"]].values
         X = grp[["BOD_mg_L"]].values
         valleys = grp["hydro_valley"].values
 
+        # Valley-Blocked Cross-Validation:
+        # Train on 3 hydrological valleys and predict residuals on the held-out 4th valley
+        # so correlated upstream-downstream lake chains don't leak across train/test splits.
         n_splits = min(4, len(np.unique(valleys)))
         gkf = GroupKFold(n_splits=n_splits)
         splits = list(gkf.split(W, Y, valleys))
 
         if LinearDML is not None and LGBMRegressor is not None:
+            # Orthogonalize both outcome (model_y) and treatment (model_t) against confounders W
+            # using LightGBM, then regress the residuals to isolate the causal ATE of light on DO%.
             dml = LinearDML(
                 model_y=LGBMRegressor(
                     n_estimators=100, max_depth=3, min_child_samples=8,
@@ -69,6 +79,9 @@ def run_valley_blocked_dml(
             ate_str = f"{slope:+.3f} DO%/nW (OLS fallback)"
             ci_str = f"[{slope - 1.96*std_err:+.2f}, {slope + 1.96*std_err:+.2f}]"
 
+        # Parametric (Pearson r), non-parametric (Spearman rho), and 1500 m Placebo Falsification
+        # If 1500 m distant city light is statistically non-significant (p > 0.05), it confirms
+        # the 75 m bund effect isn't just spurious city-wide urban correlation.
         r_p, p_p = stats.pearsonr(T, Y)
         rho_s, p_s = stats.spearmanr(T, Y)
         _, p_placebo = stats.pearsonr(grp["delta_L_placebo"].values, Y)
