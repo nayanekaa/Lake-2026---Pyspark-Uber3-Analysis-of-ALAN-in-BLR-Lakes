@@ -221,7 +221,17 @@ def generate_all_visuals(
     qr_url: str = "https://data.opencity.in/dataset/bengaluru-lake-monthly-water-quality-reports",
     make_archive: bool = True
 ) -> Path:
-    """Generates all 5 presentation/poster assets and optionally zips them."""
+    """Generates all 5 presentation/poster assets and optionally zips them.
+
+    Output Artifacts Created in assets_dir (300 DPI print-ready PNGs):
+    1. visual1_trophic_mechanism.png   -> Conceptual diagram: dark buffer vs lit bund cascade.
+    2. visual2_pipeline_architecture.png -> 4-stage Medallion + EconML system flowchart.
+    3. visual3_radiance_ranking.png    -> Horizontal bar chart ranking 22 clean lakes by ΔL_bund
+                                          (color = daytime DO% saturation; dashed line = Jakkur).
+    4. visual4_regime_scatter.png      -> Two-panel causal scatter comparing Low-Sewage vs Anoxic lakes.
+    5. visual5_qr_code.png             -> Scannable QR linking to the OpenCity KSPCB dataset.
+    Plus LAKE2026_Poster_Package.zip bundling all 5 visuals for poster printing.
+    """
     assets_path = Path(assets_dir)
     assets_path.mkdir(parents=True, exist_ok=True)
 
